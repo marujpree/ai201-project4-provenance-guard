@@ -1,21 +1,18 @@
 # Provenance Guard
 
-A backend API for classifying submitted creative text as human-written or AI-generated, returning a transparency label, confidence score, and appeal pathway. Built for AI201 Project 4.
+A backend API that classifies submitted creative text as human-written or AI-generated. It returns a confidence score, transparency label, and an appeal pathway for creators who think they've been misclassified. Built for AI201 Project 4.
 
 ---
 
 ## Quick Start
 
 ```bash
-# Clone and set up
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Add your Groq API key
 echo "GROQ_API_KEY=your_key_here" > .env
 
-# Run
 python3 app.py
 ```
 
@@ -23,49 +20,49 @@ python3 app.py
 
 ## Architecture Overview
 
-A submission travels through the following components in order:
+A submission goes through these steps in order:
 
 ```
 POST /submit
-    │
-    ▼
+    |
+    v
 Rate Limiter (10 req/min per IP)
-    │
-    ▼
+    |
+    v
 Content Ingestion (validate, assign content_id)
-    │
-    ├──► Signal 1: Groq LLM (llama-3.3-70b-versatile) → llm_score
-    │
-    └──► Signal 2: Stylometric Heuristics → stylometric_score
-                │
-                ▼
-          Confidence Scorer: 0.6 × llm + 0.4 × stylo → combined_score
-                │
-                ▼
-          Label Generator (high_ai / uncertain / high_human)
-                │
-                ▼
-          Audit Logger (SQLite)
-                │
-                ▼
-          JSON Response { content_id, attribution, score, label, ... }
+    |
+    +---> Signal 1: Groq LLM (llama-3.3-70b-versatile) --> llm_score
+    |
+    +---> Signal 2: Stylometric Heuristics --> stylometric_score
+               |
+               v
+         Confidence Scorer: 0.6 x llm + 0.4 x stylo --> combined_score
+               |
+               v
+         Label Generator (high_ai / uncertain / high_human)
+               |
+               v
+         Audit Logger (SQLite)
+               |
+               v
+         JSON Response { content_id, attribution, score, label, ... }
 ```
 
-An appeal travels separately:
+An appeal goes through a separate, simpler path:
 
 ```
 POST /appeal { content_id, creator_id, reasoning }
-    │
-    ▼
+    |
+    v
 Rate Limiter (5 req/hr per IP)
-    │
-    ▼
+    |
+    v
 Validate content_id exists + not already under_review
-    │
-    ▼
-Update status → "under_review" + insert appeals row
-    │
-    ▼
+    |
+    v
+Update status to "under_review" + insert appeals row
+    |
+    v
 JSON Response { appeal_id, status: "under_review" }
 ```
 
@@ -75,9 +72,9 @@ JSON Response { appeal_id, status: "under_review" }
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| POST | `/submit` | Submit text for attribution analysis |
+| POST | `/submit` | Submit text for classification |
 | POST | `/appeal` | Contest a classification |
-| GET | `/status/<content_id>` | Check current status of a submission |
+| GET | `/status/<content_id>` | Check a submission's current status |
 | GET | `/log` | View audit log entries |
 
 ### POST `/submit`
@@ -113,65 +110,66 @@ JSON Response { appeal_id, status: "under_review" }
 
 ## Detection Signals
 
-### Signal 1 — LLM Classification (Groq)
+### Signal 1: LLM Classification (Groq)
 
-**What it measures:** Holistic semantic and stylistic coherence — whether the writing reads as machine-generated based on vocabulary, rhythm, topic coherence, and tonal consistency. Captures what a careful human reader would notice.
+Sends the text to `llama-3.3-70b-versatile` and asks it to score how likely the writing is AI-generated. It looks at word choice, sentence rhythm, tonal consistency, and whether the structure feels templated.
 
-**Why it differs between human and AI:** AI models produce text that is statistically fluent but often lacks the idiosyncratic word choices, tonal shifts, and structural risk-taking of genuine human expression.
+**Why it works:** AI writing tends to be fluent but predictable. It avoids odd phrasing, rarely takes stylistic risks, and maintains a consistent tone that humans often don't.
 
-**What it misses:** Very polished human writing (formal essays, legal briefs) can score as AI-like. AI prompted to mimic informal style may score as human. The model may exhibit biases toward certain dialects or writing cultures as "more human."
+**Where it fails:** Polished human writing (academic papers, formal letters) looks AI-like to this signal. AI that's been prompted to sound casual can fool it too. If Groq is down, this signal defaults to 0.5.
 
-**Output:** `{"score": float 0.0–1.0, "rationale": str}` — 0.0 = definitely human, 1.0 = definitely AI. Falls back to `score=0.5` on any API or parse error.
+**Output:** `{"score": float 0.0-1.0, "rationale": str}` where 0.0 = human and 1.0 = AI.
 
 ---
 
-### Signal 2 — Stylometric Heuristics
+### Signal 2: Stylometric Heuristics
 
-**What it measures:** Four structural statistics computable in pure Python, with no external API:
+Computes four statistics from the raw text, no external API needed:
 
-| Sub-metric | What it captures | Why AI differs |
-|-----------|-----------------|----------------|
-| **Sentence length variance** | Std dev of word counts per sentence | AI text is more uniform; human writing spikes and dips |
-| **Type-token ratio (TTR)** | Unique words ÷ total words | AI recycles vocabulary in predictable patterns |
-| **Punctuation personality** | Density of !, ?, ;, —, –, ellipses | AI defaults to grammatically clean prose; humans use expressive marks |
-| **Burstiness** | Coefficient of variation of sentence lengths | Human rhythm is irregular; AI rhythm is metronomic |
+| Metric | What it measures | Human vs AI |
+|--------|-----------------|-------------|
+| Sentence length variance | Std dev of word counts per sentence | Humans vary a lot; AI stays uniform |
+| Type-token ratio (TTR) | Unique words / total words | Humans use more varied vocab |
+| Punctuation personality | Density of !, ?, ;, dashes, ellipses | Humans use expressive punctuation; AI sticks to periods and commas |
+| Burstiness | Coefficient of variation of sentence lengths | Human rhythm is irregular; AI is more metronomic |
 
-Each sub-metric is scored 0–1 for human-likeness, then averaged and inverted into an AI score.
+Each metric is scored 0-1 for human-likeness, averaged, then flipped to get an AI score.
 
-**Why it misses:** Does not read meaning — a human writing formally (academic papers, legal briefs) will score as AI-like on all four metrics. Texts under 30 words produce statistically unstable results and are skipped.
+**Where it fails:** Formal human writing (legal docs, academic papers) scores as AI-like on every metric. Texts under 30 words don't have enough data for reliable stats and are skipped.
 
-**Output:** `{"score": float | None, "breakdown": dict, "word_count": int}` — `score=None` for texts under 30 words.
+**Output:** `{"score": float | None, "breakdown": dict, "word_count": int}` where `None` means the text was too short.
 
-### Why these two signals are independent
+### Why the two signals work together
 
-Signal 1 is **semantic** — it evaluates meaning, coherence, and style through a language model. Signal 2 is **structural** — it counts characters, punctuation marks, and word lengths without reading meaning. A text can fool one while failing the other, making the combination more robust than either alone.
+Signal 1 reads meaning. Signal 2 counts structure. They look at completely different things, so a text that tricks one signal often doesn't trick the other.
 
 ---
 
 ## Confidence Scoring
 
-### Combination formula
+### How scores are combined
 
 ```
-combined_score = 0.6 × llm_score + 0.4 × stylometric_score
+combined_score = 0.6 x llm_score + 0.4 x stylometric_score
 ```
 
-LLM gets 60% weight because its semantic signal is richer. Stylometrics gets 40% — fast and deterministic, but noisier on short or formally-written texts. For texts under 30 words, stylometrics is skipped and `combined_score = llm_score`.
+The LLM gets more weight because it understands the actual content. Stylometrics gets less because it breaks down on short texts and formal writing. If the text is under 30 words, stylometrics is skipped and the LLM score is used directly.
 
-### Threshold design (asymmetric by intent)
+### Thresholds
 
 | combined_score | Band | Attribution |
-|---------------|------|-------------|
-| ≥ 0.75 | `high_ai` | `ai` |
-| 0.31 – 0.74 | `uncertain` | `uncertain` |
-| ≤ 0.30 | `high_human` | `human` |
+|----------------|------|-------------|
+| >= 0.75 | `high_ai` | `ai` |
+| 0.31 to 0.74 | `uncertain` | `uncertain` |
+| <= 0.30 | `high_human` | `human` |
 
-The thresholds are deliberately asymmetric: `high_ai` requires ≥ 0.75, but `high_human` only requires ≤ 0.30. This encodes the design principle that **a false positive against a human creator is worse than a missed AI detection**. The system must be more certain to apply the AI label.
+The thresholds are not symmetric on purpose. Calling a human's work AI-generated is a worse mistake than missing an AI submission, so the bar for `high_ai` is set higher (0.75) than the bar for `high_human` (0.30).
 
-### Example submissions with different confidence scores
+### Example submissions
 
-**High-confidence AI (combined_score: 0.81)**
-Text submitted: *"Artificial intelligence represents a transformative paradigm shift in modern society. It is important to note that while the benefits of AI are numerous, it is equally essential to consider the ethical implications. Furthermore, stakeholders across various sectors must collaborate to ensure responsible deployment."*
+**High-confidence AI (combined_score: 0.80)**
+
+Text: *"Artificial intelligence represents a transformative paradigm shift in modern society. It is important to note that while the benefits of AI are numerous, it is equally essential to consider the ethical implications. Furthermore, stakeholders across various sectors must collaborate to ensure responsible deployment."*
 
 ```json
 {
@@ -181,12 +179,14 @@ Text submitted: *"Artificial intelligence represents a transformative paradigm s
   "confidence_band": "high_ai"
 }
 ```
-LLM detected formal, templated phrasing with no authentic voice. Stylometrics flagged zero personality punctuation and uniform sentence rhythm.
+
+The LLM flagged the formulaic phrasing and the total lack of authentic voice. Stylometrics caught zero personality punctuation and nearly identical sentence lengths.
 
 ---
 
-**Lower-confidence / uncertain (combined_score: 0.52)**
-Text submitted: *"I've been thinking a lot about remote work lately. There are genuine tradeoffs — flexibility and no commute on one side, isolation and blurred work-life boundaries on the other. Studies show productivity varies widely by individual and role type."*
+**Uncertain (combined_score: 0.50)**
+
+Text: *"I've been thinking a lot about remote work lately. There are genuine tradeoffs -- flexibility and no commute on one side, isolation and blurred work-life boundaries on the other. Studies show productivity varies widely by individual and role type."*
 
 ```json
 {
@@ -196,19 +196,20 @@ Text submitted: *"I've been thinking a lot about remote work lately. There are g
   "confidence_band": "uncertain"
 }
 ```
-LLM was uncertain — the writing uses an em-dash and hedges naturally, which is human-like, but the structure is clean enough to be AI. Stylometrics found moderate burstiness and some personality punctuation, pulling the score down. Mixed signals → `uncertain` label.
+
+The LLM leaned slightly toward AI but wasn't confident. Stylometrics picked up on the dash and the sentence variation and pulled the score down. Neither signal agreed clearly, so the result is `uncertain`.
 
 ---
 
 ## Transparency Labels
 
-The label displayed to a reader depends on the confidence band. All three variants are shown below with the exact text the system returns.
+The label text changes based on the confidence band. All three variants are below.
 
-### high_ai (combined_score ≥ 0.75)
+### high_ai (combined_score >= 0.75)
 
 > "Our system detected strong signals that this content was generated by AI (82% confidence). This label is shown to give readers context. If you're the creator and believe this is incorrect, you can submit an appeal."
 
-### high_human (combined_score ≤ 0.30)
+### high_human (combined_score <= 0.30)
 
 > "Our system found strong signals that this content was written by a human (18% confidence). This label is shown to give readers context about this work's origin."
 
@@ -216,7 +217,7 @@ The label displayed to a reader depends on the confidence band. All three varian
 
 > "Our system isn't sure whether this content was written by a human or generated by AI (52% confidence). The writing shows mixed signals. If you're the creator, you can submit an appeal to provide more context."
 
-*(The percentage shown reflects the actual `combined_score × 100` for that submission.)*
+The percentage in each label reflects the actual `combined_score x 100` for that submission.
 
 ---
 
@@ -230,30 +231,30 @@ curl -s -X POST http://localhost:5000/appeal \
   -d '{
     "content_id": "PASTE-CONTENT-ID-HERE",
     "creator_id": "your-id",
-    "reasoning": "I wrote this myself. I am a non-native English speaker and my writing style may appear more formal than typical."
+    "reasoning": "I wrote this myself. I am a non-native English speaker and my writing tends to be more formal than typical."
   }' | python3 -m json.tool
 ```
 
-**What happens on receipt:**
-1. System validates `content_id` exists and is not already under review
-2. Updates `classifications.status` → `"under_review"`
-3. Inserts a row in the `appeals` table with the creator's reasoning
-4. Returns `{ appeal_id, content_id, status: "under_review", message }`
+When an appeal comes in, the system:
+1. Checks that the `content_id` exists and is not already under review
+2. Sets the classification's status to `"under_review"`
+3. Saves the appeal with the creator's reasoning
+4. Returns the `appeal_id` and confirmation
 
-**What a reviewer sees via `GET /log`:** Each entry joins classifications with appeals, so the reviewer sees the original scores, the label shown to the user, and the creator's verbatim reasoning — all in one record.
+A reviewer checking `GET /log` will see the original scores, the label shown to the creator, and their verbatim reasoning in one combined record.
 
 ---
 
 ## Rate Limiting
 
-| Endpoint | Limit | Reasoning |
-|----------|-------|-----------|
-| POST `/submit` | **10 per minute** per IP | A human uploading original work rarely needs more than a few submissions per minute. 10/min stops automated flooding while allowing a creator posting a batch of poems. |
-| POST `/appeal` | **5 per hour** per IP | Appeals are deliberate, considered actions. A low hourly limit prevents bad actors from probing the classifier by spamming appeals to observe status changes. |
-| GET `/log` | **30 per minute** per IP | Read-only; higher limit acceptable, still bounded to prevent log scraping at scale. |
-| GET `/status` | **30 per minute** per IP | Same as `/log`. |
+| Endpoint | Limit | Why |
+|----------|-------|-----|
+| POST `/submit` | 10 per minute per IP | A real creator submitting their own work rarely needs more than a few per minute. 10/min blocks scripted flooding while leaving room for someone uploading a batch. |
+| POST `/appeal` | 5 per hour per IP | Appeals should be deliberate. A low limit stops someone from spamming appeals to probe the classifier. |
+| GET `/log` | 30 per minute per IP | Read-only, so a higher limit is fine. Still capped to prevent bulk scraping. |
+| GET `/status` | 30 per minute per IP | Same as `/log`. |
 
-**Rate limit test** — run this while the server is up (sends 12 requests, expect 429s after the 10th):
+**Test that rate limiting works** (run while the server is up):
 
 ```bash
 for i in $(seq 1 12); do
@@ -263,7 +264,7 @@ for i in $(seq 1 12); do
 done
 ```
 
-Expected output:
+Expected output (200 for first 10, then 429):
 ```
 200
 200
@@ -283,13 +284,13 @@ Expected output:
 
 ## Audit Log
 
-Every attribution decision is persisted to SQLite (`provenance.db`). View entries:
+Every submission and appeal is saved to SQLite. View recent entries:
 
 ```bash
 curl -s http://localhost:5000/log | python3 -m json.tool
 ```
 
-Sample entries (3 required):
+Sample output with 3 entries:
 
 ```json
 {
@@ -348,31 +349,31 @@ Sample entries (3 required):
 
 ## Known Limitations
 
-**1. Highly polished human writing in formal registers**
+**Formal human writing gets misclassified**
 
-Human authors writing academic papers, legal briefs, or technical documentation produce text that is structurally uniform, vocabulary-restricted, and grammatically precise — the exact signatures both signals associate with AI. A lawyer's contract or a scientific abstract will reliably score as AI-like, even if every word was written by a human. This is a structural limitation: both signals are calibrated against typical human writing, not professional writing in specialized genres.
+Legal briefs, academic papers, and technical docs are written to be grammatically clean, vocabulary-consistent, and structurally uniform. Those are also the things both signals use to flag AI writing. A contract written by a human lawyer will likely score as high-AI because the signals aren't calibrated for professional writing in specialized genres.
 
-**2. AI text explicitly prompted to mimic informal style**
+**Prompted informal AI writing can get through**
 
-An adversary who prompts an LLM with "write a casual journal entry with typos, varied sentence lengths, and colloquial language" can produce text that clears the stylometric signal (high burstiness, high personality punctuation, high TTR). The LLM signal is the remaining defense, but it is not immune — a model writing in informal register with genuine topic specificity can fool it too. This is the hardest adversarial case.
+If someone prompts an LLM to write a casual blog post with typos and varied sentence lengths, it can produce output that clears the stylometric signal entirely. The LLM signal is the remaining check, but it's not reliable enough on its own to catch well-crafted informal AI writing.
 
 ---
 
 ## Spec Reflection
 
-**One way the spec helped:** Writing the transparency label variants before building the label generator forced a decision about what 0.52 means to a user, not just to the system. That phrasing choice — "our system isn't sure" rather than "mixed result" — shaped how I implemented the label function and confirmed the uncertain band should explicitly invite an appeal.
+**Where the spec helped:** Writing out the three label variants before building anything made me think carefully about what 0.52 actually means to a reader. That choice, saying "we're not sure" instead of "mixed signals," shaped the label generator and made it clear the uncertain band should always point creators toward an appeal.
 
-**One way implementation diverged:** The planning doc set the short-text floor at 50 words. In practice, the spec's own sample test inputs averaged ~42 words and most real creative work submissions (tweets, short poems, journal excerpts) fall under 50 words. The floor was lowered to 30 words — enough for 3–4 sentences to give meaningful variance and TTR statistics, while still excluding single-sentence inputs where stylometrics are meaningless.
+**Where implementation diverged:** The planning doc set the short-text floor at 50 words. The sample inputs in the project spec averaged around 42 words, and most short creative work (poems, journal entries) falls under 50 too. Dropping the floor to 30 words kept stylometrics useful across more real submissions without sacrificing statistical reliability on the sub-metrics that matter most.
 
 ---
 
 ## AI Usage
 
-**Instance 1 — Flask app skeleton and LLM signal function**
-I provided the detection signals section, API surface, and architecture diagram from `planning.md` and asked the AI tool to generate the Flask app skeleton and the `classify_with_llm` function. The generated function used `re.search(r'\{[^}]+\}')` for JSON extraction, which fails on multi-line JSON. I replaced it with a two-pass strategy: direct `json.loads()` first, then a greedy `re.DOTALL` regex fallback.
+**Instance 1: Flask app and LLM signal**
+I fed the detection signals spec and architecture diagram into Claude and asked it to generate the Flask skeleton and `classify_with_llm`. The JSON extraction it produced used a non-greedy regex that broke on multi-line responses. I rewrote that part to try `json.loads()` first, then fall back to a greedy `re.DOTALL` match.
 
-**Instance 2 — Stylometric signal function**
-I provided the Signal 2 spec (four sub-metrics, output format, short-text floor rule) and asked the AI to implement `classify_with_stylometrics`. The generated implementation used a 50-word floor. After testing the spec's own sample inputs, which averaged ~42 words, I lowered the floor to 30 words — still meaningful statistically for 3–4 sentence inputs, which is the realistic minimum for submitted creative work.
+**Instance 2: Stylometric signal**
+I gave Claude the Signal 2 spec (four metrics, output format, short-text floor) and asked for `classify_with_stylometrics`. It implemented a 50-word floor. After running the project's own sample test inputs and seeing most of them get skipped, I dropped the floor to 30 words.
 
 ---
 
@@ -380,14 +381,14 @@ I provided the Signal 2 spec (four sub-metrics, output format, short-text floor 
 
 ```
 ai201-project4-provenance-guard/
-├── app.py                  # Flask routes + rate limiting
-├── database.py             # SQLite schema + query helpers
-├── labels.py               # Three-band label generator
+├── app.py                  # Flask routes and rate limiting
+├── database.py             # SQLite schema and query helpers
+├── labels.py               # Label generator (3 bands)
 ├── signals/
-│   ├── llm_signal.py       # Signal 1: Groq LLM classification
+│   ├── llm_signal.py       # Signal 1: Groq LLM
 │   └── stylometric.py      # Signal 2: Stylometric heuristics
 ├── requirements.txt
 ├── .env.example
-├── planning.md             # Architecture, spec, AI Tool Plan
+├── planning.md
 └── README.md
 ```
