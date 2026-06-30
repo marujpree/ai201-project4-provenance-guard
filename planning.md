@@ -393,7 +393,7 @@ LLM gets higher weight because it reads semantics; stylometrics is faster but no
 
 **Why the thresholds are asymmetric:** `high_ai` requires ≥ 0.75; `high_human` only requires ≤ 0.30. This encodes the false-positive asymmetry: it's worse to wrongly accuse a human creator than to miss an AI submission. The system must be *more* certain to apply the AI label.
 
-**Short-text floor:** Texts under 50 words bypass the stylometric signal entirely (statistics become meaningless at that length). For short texts, `combined_score = llm_score` with a note in the audit log.
+**Short-text floor:** Texts under 30 words bypass the stylometric signal entirely (statistics become meaningless at that length). For short texts, `combined_score = llm_score` with a note in the audit log.
 
 ---
 

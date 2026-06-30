@@ -18,6 +18,7 @@ from database import (
 )
 from labels import generate_label
 from signals.llm_signal import classify_with_llm
+from signals.stylometric import classify_with_stylometrics
 
 app = Flask(__name__)
 
@@ -54,9 +55,16 @@ def submit():
     llm_result = classify_with_llm(text)
     llm_score = llm_result["score"]
 
-    # Milestone 3: single-signal confidence (Signal 2 wired in M4)
-    confidence_score = llm_score
-    stylometric_score = None
+    # Signal 2 — Stylometric heuristics
+    stylo_result = classify_with_stylometrics(text)
+    stylometric_score = stylo_result["score"]  # None if text < 50 words
+
+    # Combined confidence: 60% LLM + 40% stylometric
+    # Falls back to LLM-only for short texts where stylometrics are unreliable
+    if stylometric_score is not None:
+        confidence_score = round(0.6 * llm_score + 0.4 * stylometric_score, 3)
+    else:
+        confidence_score = llm_score
 
     label_data = generate_label(confidence_score)
 
@@ -81,6 +89,7 @@ def submit():
         "confidence_band": label_data["band"],
         "llm_score": round(llm_score, 3),
         "stylometric_score": stylometric_score,
+        "stylometric_breakdown": stylo_result.get("breakdown"),
         "label": label_data["text"],
         "llm_rationale": llm_result.get("rationale", ""),
         "timestamp": timestamp,
