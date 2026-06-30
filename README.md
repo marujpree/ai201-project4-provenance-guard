@@ -367,16 +367,6 @@ If someone prompts an LLM to write a casual blog post with typos and varied sent
 
 ---
 
-## AI Usage
-
-**Instance 1: Flask app and LLM signal**
-I fed the detection signals spec and architecture diagram into Claude and asked it to generate the Flask skeleton and `classify_with_llm`. The JSON extraction it produced used a non-greedy regex that broke on multi-line responses. I rewrote that part to try `json.loads()` first, then fall back to a greedy `re.DOTALL` match.
-
-**Instance 2: Stylometric signal**
-I gave Claude the Signal 2 spec (four metrics, output format, short-text floor) and asked for `classify_with_stylometrics`. It implemented a 50-word floor. After running the project's own sample test inputs and seeing most of them get skipped, I dropped the floor to 30 words.
-
----
-
 ## Project Structure
 
 ```
